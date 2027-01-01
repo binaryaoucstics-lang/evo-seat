@@ -162,7 +162,11 @@ internal static class AccessibilityReader
                 var pattern = (ValuePattern)value;
                 bool readOnly = pattern.Current.IsReadOnly;
                 node["readOnly"] = readOnly;
-                if (textBudget > 0) text = pattern.Current.Value;
+                if (textBudget > 0)
+                {
+                    text = pattern.Current.Value;
+                    node["valueComplete"] = text.Length <= Math.Min(textBudget, 3000);
+                }
                 if (readOnly) actions.Remove("set_value");
             }
             else if (textBudget > 0 && Available(AutomationElement.IsTextPatternAvailableProperty)
@@ -200,6 +204,7 @@ internal static class AccessibilityReader
                 ["smallChange"] = Finite(state.SmallChange), ["largeChange"] = Finite(state.LargeChange), ["readOnly"] = state.IsReadOnly
             };
             if (state.IsReadOnly) actions.Remove("set_range");
+            if (node.Str("text") is { } displayed) node["range"]!["displayText"] = displayed;
         }
         if (!password && Available(AutomationElement.IsScrollPatternAvailableProperty) && element.TryGetCurrentPattern(ScrollPattern.Pattern, out var scrolling))
         {

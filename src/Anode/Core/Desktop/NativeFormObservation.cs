@@ -187,6 +187,7 @@ internal static class NativeFormObservation
             {
                 if (read(ValuePattern.ValueProperty) is not string text) return false;
                 int length = Math.Min(text.Length, Math.Min(budget, 3000));
+                node["valueComplete"] = length == text.Length;
                 if (length > 0) node["text"] = text[..length];
                 budget -= length;
             }

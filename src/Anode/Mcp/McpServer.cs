@@ -216,6 +216,8 @@ internal sealed class McpServer : IDisposable
         bool foreground = (leaseAction == "acquire" ? arguments.Str("mode") : _leaseMode) == ForegroundHost.Mode;
         if (leaseAction == "acquire" && _leaseToken is not null && foreground != (_leaseMode == ForegroundHost.Mode))
             return TextResult("Release your current desktop lease before switching between foreground and background.", true);
+        if (toolName == "seat_admin" && (foreground || _leaseToken?.StartsWith("layer_", StringComparison.Ordinal) != true))
+            return TextResult("Explicitly acquire a background region before requesting administrator approval.", true);
         if (foreground)
         {
             if (!ForegroundHost.Supports(op)) return TextResult($"'{toolName}' is unavailable in foreground mode.", true);
@@ -310,7 +312,10 @@ internal sealed class McpServer : IDisposable
             if (response.Str("errorCode") is "lease_expired" or "stale_lease") DropLease();
             if (response.Bool("started") == true || response.Str("errorCode") is "seat_detached" or "connection_lost")
                 _lookPending = true;
-            var error = TextResult(response.Str("error") ?? "The request failed.", isError: true);
+            string message = response.Str("error") ?? "The request failed.";
+            if (response.Obj("progress") is { } progress) message += "\n" + progress.ToJsonString();
+            if (response["candidateWindows"] is JsonArray candidates) message += "\nWindows from the same launch: " + candidates.ToJsonString();
+            var error = TextResult(message, isError: true);
             error["structuredContent"] = response.DeepClone();
             return error;
         }

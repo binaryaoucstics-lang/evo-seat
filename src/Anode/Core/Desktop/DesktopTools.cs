@@ -33,6 +33,7 @@ internal sealed class DesktopTools
         _windows = windows;
     }
     public void InvalidateObservations() => _references.InvalidateObservations();
+    internal string? LaunchForRecovery(string id) => _references.LaunchForRecovery(id);
     public void InvalidateLease()
     {
         _references.Clear();
@@ -91,6 +92,7 @@ internal sealed class DesktopTools
             {
                 result = _windows?.Invoke() ?? await _worker(new JsonObject { ["op"] = "windows" }, cancel).ConfigureAwait(false);
                 var windows = new JsonArray();
+                var idsByHandle = new Dictionary<long, string>();
                 var exclusive = _launches.Count == 0 ? null : _launches.ToLookup(pair => pair.Value.Id);
                 foreach (var window in result["windows"]!.AsArray().OfType<JsonObject>())
                 {
@@ -105,8 +107,15 @@ internal sealed class DesktopTools
                         && !(window.Str("process") ?? "").Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
                     var item = (JsonObject)window.DeepClone();
                     item.Remove("target");
-                    item["windowId"] = _references.RememberWindow(target);
+                    item["windowId"] = _references.RememberWindow(target, item.Str("launchId"));
+                    idsByHandle[target.Handle] = item.Str("windowId")!;
                     windows.Add(item);
+                }
+                foreach (var item in windows.OfType<JsonObject>())
+                {
+                    if (item["ownerHandle"] is JsonValue h && h.TryGetValue<long>(out var handle)
+                        && idsByHandle.TryGetValue(handle, out var ownerId)) item["ownerWindowId"] = ownerId;
+                    item.Remove("ownerHandle");
                 }
                 result["windows"] = windows;
             }

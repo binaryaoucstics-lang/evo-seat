@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Anode.Core.Session;
+using Anode.Core.Bridge;
 using Microsoft.Win32.SafeHandles;
 using Win = Anode.Core.Native.Native;
 
@@ -84,12 +85,34 @@ internal static class WindowAccess
                 var target = Identify(handle);
                 var window = Describe(target);
                 window["target"] = target.ToJson();
+                AddListRelationship(window, target);
                 windows.Add(window);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
             return windows.Count < 256;
         }, IntPtr.Zero);
         return windows;
+    }
+
+    // DesktopTools translates this private handle only against the same scoped window list.
+    internal static void AddListRelationship(JsonObject window, WindowTarget target)
+    {
+        var owner = GetWindow(new IntPtr(target.Handle), GwOwner);
+        if (owner != IntPtr.Zero) window["ownerHandle"] = owner.ToInt64();
+        window["role"] = window.Str("className") switch
+        {
+            "#32770" => "dialog", "#32768" => "menu",
+            "Microsoft.UI.Content.PopupWindowSiteBridge" => "popup", "tooltips_class32" => "tooltip",
+            _ => owner == IntPtr.Zero ? "window" : "ownedWindow"
+        };
+    }
+
+    internal static bool StillOpen(WindowTarget target)
+    {
+        var handle = new IntPtr(target.Handle);
+        if (!IsWindow(handle)) return false;
+        try { return Identify(handle) == target; }
+        catch (InvalidOperationException) when (!IsWindow(handle)) { return false; }
     }
 
     public static Rectangle Bounds(WindowTarget target)

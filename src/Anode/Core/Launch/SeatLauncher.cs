@@ -34,6 +34,17 @@ internal static class SeatLauncher
         if (sessionId == 0 || sessionId == uint.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(sessionId), $"Session {sessionId} is not a usable target.");
 
+        if (elevated)
+        {
+            string prefix = $"--channel {Env.Channel} __admin-transfer {Environment.ProcessId} ";
+            if (!Session.Preconditions.IsElevated() || Session.ChildSession.TryGetId() != sessionId ||
+                !string.Equals(executable, Env.ExecutablePath, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(workingDirectory, AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase) ||
+                !arguments.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(arguments[prefix.Length..], "N", out _))
+                throw new UnauthorizedAccessException("Only an approved EVO Seat worker may cross sessions with elevation.");
+        }
+
         var schedulerType = Type.GetTypeFromProgID("Schedule.Service")
             ?? throw new InvalidOperationException("The Task Scheduler COM service is not available on this machine.");
 
@@ -61,13 +72,13 @@ internal static class SeatLauncher
                 : $"Temporary: {purpose}.";
 
             task.Settings.Enabled = true;
-            task.Settings.Hidden = true;
+            task.Settings.Hidden = !elevated;
             task.Settings.AllowDemandStart = true;
             task.Settings.DisallowStartIfOnBatteries = false;
             task.Settings.StopIfGoingOnBatteries = false;
             task.Settings.RunOnlyIfIdle = false;
             task.Settings.MultipleInstances = 3; // parallel
-            task.Settings.ExecutionTimeLimit = "PT0S"; // never killed by the scheduler
+            task.Settings.ExecutionTimeLimit = elevated ? "PT11M" : "PT0S";
 
             task.Principal.UserId = account;
             task.Principal.LogonType = TaskLogonInteractiveToken;
@@ -89,14 +100,20 @@ internal static class SeatLauncher
             if (running is null)
                 throw new InvalidOperationException("The Task Scheduler accepted the request but returned no running instance.");
 
-            Log.Info($"launched into session {sessionId}: {executable} {arguments}");
+            if (!elevated) Log.Info($"launched into session {sessionId}: {executable} {arguments}");
         }
         finally
         {
             if (taskRegistered && folder is not null)
             {
                 try { ((dynamic)folder).DeleteTask(taskName, 0); }
-                catch (COMException) { /* the program already started; a stale hidden task is not worth failing over */ }
+                catch (COMException) when (!elevated) { /* the ordinary launcher has already started */ }
+                catch (COMException)
+                {
+                    // Never accept the worker if its one-shot registration could not be removed.
+                    try { ((dynamic)registered!).Enabled = false; } catch { }
+                    ((dynamic)folder).DeleteTask(taskName, 0);
+                }
             }
 
             Release(running); Release(registered); Release(action);

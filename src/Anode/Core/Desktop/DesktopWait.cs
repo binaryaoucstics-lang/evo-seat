@@ -60,7 +60,15 @@ internal static class DesktopWait
                 && result["warnings"] is JsonArray { Count: 0 } && args.Str("textContains") is null,
             "enabled" => selected.Any(e => e.Bool("enabled") == true),
             "disabled" => selected.Any(e => e.Bool("enabled") == false),
+            "on" or "off" or "selected" or "unselected" => selected.Any(e => ControlState(e, args.Str("state")!) == true),
             _ => selected.Length > 0
         };
     }
+
+    internal static bool? ControlState(JsonObject item, string state) => state switch
+    {
+        "selected" or "unselected" when item.Bool("selected") is bool selected => selected == (state == "selected"),
+        "on" or "off" when item.Str("toggleState") is "On" or "Off" => item.Str("toggleState") == (state == "on" ? "On" : "Off"),
+        _ => null
+    };
 }

@@ -435,6 +435,19 @@ internal sealed class SeatWindow : Form
     }
 
     /// <summary>The tray icon's menu, for design previews.</summary>
+    internal event Action? AdminRequested;
+    internal void NotifyAdmin(Core.Authorization.AdminManager manager)
+    {
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (!IsDisposed) Core.Authorization.AdminPanel.Present(manager);
+            }));
+        }
+        catch (InvalidOperationException) { }
+    }
+
     internal ContextMenuStrip TrayMenu => _tray.ContextMenuStrip!;
 
     private void BuildTray(bool visible)
@@ -449,6 +462,7 @@ internal sealed class SeatWindow : Form
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("实时监看", null, (_, _) => OpenMonitorFromTray()) { Name = "OpenLiveMonitor" });
+        menu.Items.Add(new ToolStripMenuItem("管理员授权…", null, (_, _) => AdminRequested?.Invoke()) { Name = "OpenAdminReview" });
         menu.Items.Add("高级控制", null, (_, _) => ShowViewer());
         menu.Items.Add(_traySignIn);
         menu.Items.Add("Stop the seat", null, (_, _) => StopSeatRequested?.Invoke());

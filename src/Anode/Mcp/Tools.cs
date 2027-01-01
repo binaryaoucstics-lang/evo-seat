@@ -16,7 +16,7 @@ namespace Anode.Mcp;
 /// Descriptions are written for a model that has never seen this machine: they say what
 /// the tool does to the seat, and where the seat is not the user's screen.
 /// </summary>
-internal static class Tools
+internal static partial class Tools
 {
     /// <summary>
     /// Annotation groups. Observations never start or change a seat. Additive tools at most
@@ -31,7 +31,7 @@ internal static class Tools
     {
         new("seat_lease", "Anode: acquire, renew or release the desktop lease", "lease", false, Effect.Action,
             "Coordinate agents sharing Anode's background Windows desktop (the seat). The default exclusive mode allows one owner. "
-            + "Prototype mode=layered on acquire assigns an independent region. Choose 2 (default), 4 (2x2), or 12 (4x3) regions. All active clients must request the same count. Observations can overlap and real input takes short turns. Release closes only this layer's registered apps. Global and held-input operations are unavailable in layered mode. "
+            + "Background mode=layered on acquire assigns an independent region. Omit layerCount for automatic growth. Each region is 1600x900 at 100%. Fixed layouts support 2, 4, 12, 16, 24, 32, 40, or 45 regions. Observations, owned value writes and touch gestures overlap. Mouse and keyboard take short turns. Release closes only this layer's registered apps. Global and held-input operations are unavailable in layered mode. "
             + "Only use mode=foreground when the user explicitly asks to operate the main Windows desktop. It needs its own lease and leaves the background regions available. "
             + "Background desktop tools take the lease for you when the desktop is free, and each desktop action keeps it for ttlSeconds more. "
             + "action=acquire starts a hidden seat if needed; when another agent has the desktop it waits up to waitSeconds (default 30) "
@@ -43,7 +43,7 @@ internal static class Tools
             + "Ownership coordinates trusted agents under the same Windows account; it does not isolate files or applications.",
             Schema(("action", "string", "status (default), acquire, renew, or release.", false),
                 ("mode", "string", "exclusive or layered for the background seat. Choose foreground only when asked to use the Windows main desktop. One foreground lease is independent of all background regions. Only acquire.", false),
-                ("layerCount", "integer", "2, 4, or 12 regions. Only acquire with mode=layered. Omit for automatic expansion, or to join the active layout.", false),
+                ("layerCount", "integer", "2, 4, 12, 16, 24, 32, 40, or 45 regions. Only acquire with mode=layered. Each region is 1600x900. Omit for automatic expansion, or to join the active layout.", false),
                 ("ttlSeconds", "integer", "Lease lifetime after your last desktop action, 10-600 seconds; default 120. Only acquire/renew.", false),
                 ("waitSeconds", "integer", "How long acquire waits in line for another agent to finish, 0-300 seconds; default 30. Only acquire.", false),
                 ("cancelJobs", "boolean", "Cancel your running command jobs on release. Default false; only release.", false))
@@ -114,6 +114,12 @@ internal static class Tools
                 ("maxChars", "integer", "Maximum Unicode characters (code points) returned, 1-20000. Default 12000.", false))
                 .OneOf("action", "read", "cancel", "list")),
 
+        new("seat_sequence", "EVO Seat: perform ordered window actions", "desktop.sequence", false, Effect.Action,
+            "Run 1–64 ordered actions against one observed window in a background region. Coordinates are full-resolution layer pixels. "
+            + "Ambiguous selectors return candidate controls and unique suggestedTarget values where possible. "
+            + "Read review when an action's effect is uncertain, even if the final window-closure check succeeded. Never replay the whole batch.",
+            Schema(("windowId", "string", "Exact window from the current layer.", true),
+                ("steps", "array", "Sequential click, key, type, drag, element, wait or wait_closed steps.", true))),
         new("seat_wait", "Anode: wait for a UI control or text", "desktop.wait", false, Effect.ReadOnly,
             "Wait up to 30 seconds for an accessible control to appear, disappear, become enabled/disabled or expose matching text. "
             + "Inspects without focusing or clicking. Returns matched plus a fresh observation when matched; timeout does not imply app failure. "
@@ -123,9 +129,9 @@ internal static class Tools
                 ("name", "string", "Exact accessible control name.", false),
                 ("role", "string", "Exact role, such as Button or Edit.", false),
                 ("textContains", "string", "Case-insensitive substring of name, value or document text.", false),
-                ("state", "string", "exists (default), missing, enabled, or disabled.", false),
+                ("state", "string", "Required UI state. on/off refer to a toggle; selected/unselected refer to selection.", false),
                 ("waitMs", "integer", "Maximum wait, 0-30000 ms. Default 10000.", false))
-                .OneOf("state", "exists", "missing", "enabled", "disabled")
+                .OneOf("state", "exists", "missing", "enabled", "disabled", "on", "off", "selected", "unselected")
                 .Bounded("waitMs", 0, 30000)),
 
         new("seat_windows", "Anode: find background desktop windows", "desktop.windows", false, Effect.ReadOnly,
@@ -339,10 +345,38 @@ internal static class Tools
                 ("dx", "integer", "Relative move instead of absolute. Useful for games that read raw mouse motion.", false),
                 ("dy", "integer", "Relative move instead of absolute.", false))),
 
+        new("seat_admin", "EVO Seat: request user-approved administration", "desktop.admin", false, Effect.Action,
+            "Requires a current background region. Request a fixed plan with an explicit reason, scope once (1 step) or task (1–8 ordered steps). "
+            + "An approval window opens automatically for the user. Do not interact with approval UI. "
+            + "Check status using requestId. After approval, run the next step by number once, then poll status for the receipt. "
+            + "Never replay a run on timeout. Finish or cancel promptly to close launched programs and revoke remaining operations.",
+            Schema(("action","string","Request, inspect, run one step, cancel or finish.",true),
+                   ("scope","string","Required on request only.",false),
+                   ("reason","string","Explain the exact task and effects for the user (1–240 characters).",false),
+                   ("steps","array","Ordered plan. verify is read-only. program opens a signed installed EXE without arguments. install runs a signed local MSI without reboot.",false),
+                   ("requestId","string","The ID returned to this lease. Required after request.",false),
+                   ("step","integer","One-based step number, only for run.",false))
+                .OneOf("action","request","status","run","cancel","finish").OneOf("scope","once","task")
+                .Bounded("step",1,Core.Authorization.AdminPlan.Limit).AdminSteps()),
+
+        new("seat_touch", "Anode: send a multi-touch gesture", "input.touch", false, Effect.Action,
+            "Background regions only. Send 1–5 simultaneous fingers to a window from seat_windows. "
+            + "Each contact has points in full-resolution local pixels. One point taps or holds, multiple points drag. "
+            + "For a two-finger pinch, give two paths in one call. No pointer remains held. Windows may merge moves. "
+            + "Optional sync joins 2–45 concurrent leases for the same DOWN frame. Use one fresh random 32-hex ID and identical participant count across those calls. "
+            + "The group fails after 3 seconds if incomplete. Max 90 simultaneous contacts. Independent gestures join as capacity opens. "
+            + "Use a touch-aware app. Verify the result and never automatically retry uncertain input.",
+            Schema(("windowId","string","Exact owned window from this region.",true),
+                   ("sync","object","Optional same-frame start for cooperating leases.",false),
+                   ("contacts","array","1–5 fingers, each with points:[{x,y}, ...] (1–128 points).",true),
+                   ("durationMs","integer","Approximate duration, 40–5000 ms. Defaults to 65 for tapping, 300 or more for paths.",false))
+                .Bounded("durationMs",40,5000).TouchContacts()),
+
         new("seat_drag", "Anode: mouse drag", "input.drag", false, Effect.Action,
             "Hold the mouse button down while following a path, then release once. "
             + "Pass fromX/fromY/toX/toY for a straight drag, or points for a continuous stroke through 2–128 waypoints. "
-            + "Short segments use fewer moves automatically. Use screenshot coordinates and keep the route inside the target window.",
+            + "Examples: {fromX:10,fromY:20,toX:30,toY:40} or {points:[{x:10,y:20},{x:30,y:40}]}. "
+            + "Coordinates are full-resolution layer pixels in a region, otherwise seat screen pixels. No duration parameter.",
             Schema(
                 ("windowId", "string", "Exact target window from seat_windows. Recommended in partitions.", false),
                 ("fromX", "integer", "Start X. Supply all four endpoints together.", false),
@@ -350,7 +384,7 @@ internal static class Tools
                 ("toX", "integer", "End X.", false),
                 ("toY", "integer", "End Y.", false),
                 ("points", "array", "Ordered {x, y} waypoints. Use instead of the four endpoint fields.", false),
-                ("button", "string", "left (default), right or middle.", false)).DragPoints()),
+                ("button", "string", "left (default), right or middle.", false)).OneOf("button", "left", "right", "middle").DragPoints()),
 
         new("seat_scroll", "Anode: scroll the mouse wheel", "input.scroll", false, Effect.Action,
             "Scroll the wheel in the seat. Negative scrolls down. Returns once the screen settles (up to about 2.5 s), reporting screen.",
@@ -481,7 +515,7 @@ internal static class Tools
     /// Input aimed by an earlier look at the screen: pointer, keyboard and controller presses. When
     /// the MCP server takes the lease on an agent's behalf, these wait for a fresh observation.
     /// </summary>
-    internal static bool ActsOnScreen(string op) => op.StartsWith("input.", StringComparison.Ordinal) || op is "gamepad.set" or "gamepad.tap";
+    internal static bool ActsOnScreen(string op) => op.StartsWith("input.", StringComparison.Ordinal) || op is "desktop.sequence" or "gamepad.set" or "gamepad.tap";
 
     /// <summary>
     /// Whether a successful reply showed the agent the desktop as it is now: a screenshot, an
@@ -489,7 +523,7 @@ internal static class Tools
     /// forward), or a wait that matched and so returned a fresh observation.
     /// </summary>
     internal static bool Looks(string op, JsonObject arguments, JsonObject? result) => op is "screenshot" or "desktop.observe"
-        || op == "desktop.windows" && arguments["query"] is null && arguments["pid"] is null
+        || op == "desktop.windows" && arguments["query"] is null && arguments["pid"] is null && arguments["launchId"] is null
         || op == "desktop.wait" && result?.Bool("matched") == true;
 
     /// <summary>Whether an operation only reads, as its tool's read-only hint says: stopping it partway changed nothing.</summary>
@@ -513,6 +547,10 @@ internal static class Tools
     {
         var tool = All.First(t => t.Name == name);
         if (ValidateValue(arguments, tool.Schema, "arguments") is { } error) return error;
+        if (name == "seat_touch" && arguments.Obj("sync") is { } syncGroup && !TouchSync.Valid(syncGroup))
+            return "Use a fresh 32-hex synchronization ID and 2–45 participants.";
+        if (name == "seat_admin") return Core.Authorization.AdminPlan.Problem(arguments);
+        if (name == "seat_sequence") return SequenceProblem(arguments);
         if (name == "seat_audio_play") return Core.Audio.AudioClip.ValidateSource(arguments);
         if (name == "seat_key") return Core.Input.KeyCodes.ChordProblem(arguments.Str("keys")!);
         bool Has(string field) => arguments.ContainsKey(field);
@@ -653,6 +691,12 @@ internal static class Tools
 
     private static string? ValidateValue(JsonNode? value, JsonObject schema, string path)
     {
+        if (schema["anyOf"] is JsonArray variants)
+        {
+            var kind = (value as JsonObject)?["op"]?.ToString();
+            var variant = variants.OfType<JsonObject>().FirstOrDefault(s => s["properties"]?["op"]?["enum"]?[0]?.ToString() == kind);
+            return variant is null ? $"{path}.op is not a supported sequence operation." : ValidateValue(value, variant, path);
+        }
         string type = schema["type"]!.GetValue<string>();
         bool matches = type switch
         {
@@ -770,6 +814,31 @@ internal static class Tools
         return schema;
     }
 
+    private static JsonObject AdminSteps(this JsonObject schema)
+    {
+        var steps=schema["properties"]!["steps"]!.AsObject();
+        steps["minItems"]=1;
+        steps["maxItems"]=Core.Authorization.AdminPlan.Limit;
+        steps["items"]=Schema(("kind","string","Exactly one supported operation.",true),
+            ("path","string","Absolute local path required for program and install. Omit for verify.",false))
+            .OneOf("kind","verify","program","install");
+        return schema;
+    }
+
+    private static JsonObject TouchContacts(this JsonObject schema)
+    {
+        schema.Obj("properties")!["sync"]=Schema(("id","string","Fresh 32-hex group ID, no hyphens.",true),
+            ("participants","integer","Number of cooperating regions, two to 45.",true)).Bounded("participants",2,TouchPlan.MaxRegions);
+        var contacts=schema.Obj("properties")!.Obj("contacts")!;
+        var contact=Schema(("points","array","Ordered positions for this finger.",true));
+        var points=contact.Obj("properties")!.Obj("points")!;
+        points["items"]=Schema(("x","integer","Local X.",true),("y","integer","Local Y.",true))
+            .Bounded("x",0,LayerHub.RegionWidth-1).Bounded("y",0,LayerHub.RegionHeight-1);
+        points["minItems"]=1; points["maxItems"]=TouchPlan.MaxPoints;
+        contacts["items"]=contact; contacts["minItems"]=1; contacts["maxItems"]=TouchPlan.Fingers;
+        return schema;
+    }
+
     private static JsonObject DragPoints(this JsonObject schema)
     {
         var points = schema["properties"]!["points"]!;
@@ -777,8 +846,12 @@ internal static class Tools
             ("y", "integer", "Y coordinate in screenshot pixels.", true));
         points["minItems"] = 2;
         points["maxItems"] = DragPath.MaxPoints;
-        schema["oneOf"] = new JsonArray(new JsonObject { ["required"] = new JsonArray("points") },
-            new JsonObject { ["required"] = new JsonArray("fromX", "fromY", "toX", "toY") });
+        var line = (JsonObject)schema.DeepClone(); line["properties"]!.AsObject().Remove("points");
+        line["required"] = new JsonArray("fromX", "fromY", "toX", "toY");
+        var path = (JsonObject)schema.DeepClone();
+        foreach (string key in new[] { "fromX", "fromY", "toX", "toY" }) path["properties"]!.AsObject().Remove(key);
+        path["required"] = new JsonArray("points");
+        schema["oneOf"] = new JsonArray(path, line);
         return schema;
     }
 

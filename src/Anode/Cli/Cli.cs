@@ -63,6 +63,14 @@ internal static partial class Cli
         // Internal roles run before anything touches the console.
         switch (command)
         {
+            case "__placement-smoke":
+                return AdminChecks.CheckPlacement(rest);
+            case "__admin-review":
+                return Core.Authorization.AdminReview.Run(rest);
+            case "__admin-transfer":
+                return Core.Authorization.AdminWorker.Transfer(rest);
+            case "__admin-worker":
+                return Core.Authorization.AdminWorker.Run(rest);
             case "__seat-launcher":
                 return Seat.SeatHost.Run(launcher: true);
             case "__seat-host":
@@ -76,7 +84,7 @@ internal static partial class Cli
             case "__exec-worker":
                 return Core.Processes.ExecutionWorker.Run();
             case "__desktop-fixture":
-                return DesktopFixture.Run();
+                return DesktopFixture.Run(rest.Contains("--verify-sequence"));
             case "__steam-ready":
                 return Core.Steam.SteamReadiness.Probe();
             case "__viewer-preview":

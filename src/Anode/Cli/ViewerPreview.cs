@@ -48,6 +48,17 @@ internal static class ViewerPreview
         Directory.CreateDirectory(output);
         using var owner = new Form();
         _ = owner.Handle;
+        if (args.Contains("--admin-only"))
+        {
+            using var confirmation = Core.Authorization.AdminPanel.Confirmation(AdminChecks.Sample() with
+                { Plan = new("task","检查后台程序运行时的管理员身份和桌面归属（示例）",
+                [new("verify",null,null,null),new("verify",null,null,null)]) });
+            confirmation.TopMost = false;
+            confirmation.StartPosition = FormStartPosition.Manual;
+            Capture(confirmation, owner, Path.Combine(output,"admin-approval.png"));
+            RenderTrayMenu(output);
+            return 0;
+        }
         foreach (var scene in Scenes) Render(scene, output, backdrop, owner);
         RenderTrayMenu(output);
         Console.WriteLine(output);

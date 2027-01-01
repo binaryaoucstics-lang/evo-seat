@@ -324,9 +324,9 @@ internal static class TransportChecks
             Require(replies[1].Obj("result")?.Obj("serverInfo")?.Str("name") == Anode.Core.Util.Brand.Command
                 && replies[1].Obj("result")?.Obj("capabilities")?.Obj("prompts") is not null, "MCP initialization failed");
             var listed = replies[2].Obj("result")?["tools"] as JsonArray;
-            Require(listed is { Count: 44 } && JsonNode.DeepEquals(replies[2]["result"], replies[3]["result"]), "MCP tool discovery is incomplete or unstable");
+            Require(listed is { Count: 47 } && JsonNode.DeepEquals(replies[2]["result"], replies[3]["result"]), "MCP tool discovery is incomplete or unstable");
             Require(listed!.OfType<JsonObject>().Select(t => t.Str("name")).Distinct().Count() == listed!.Count, "duplicate tool names");
-            foreach (string name in new[] { "seat_lease", "seat_windows", "seat_observe", "seat_window", "seat_element", "seat_capabilities", "seat_exec", "seat_job", "seat_wait" })
+            foreach (string name in new[] { "seat_lease", "seat_admin", "seat_touch", "seat_windows", "seat_observe", "seat_window", "seat_element", "seat_capabilities", "seat_exec", "seat_job", "seat_wait", "seat_sequence" })
                 Require(listed!.OfType<JsonObject>().Any(tool => tool.Str("name") == name), $"Missing desktop tool {name}");
             Require(replies[4].Obj("result") is { Count: 0 }, "MCP ping failed");
             Require(replies[5].Obj("error")?.Int("code") == -32602, "unknown tool was not reported as a protocol error");
@@ -336,7 +336,7 @@ internal static class TransportChecks
             Require(replies[8].Obj("result")?["prompts"] is JsonArray { Count: 4 }
                 && (replies[9].Obj("result")?["messages"]?[0]?["content"] as JsonObject)?.Str("text") == Mcp.AgentGuide.Text,
                 "MCP prompts are missing or differ from the embedded skill");
-            return "initialize, 41 tools, embedded guide, prompts, notifications, ping, malformed JSON and errors over stdio";
+            return $"initialize, {listed!.Count} tools, embedded guide, prompts, notifications, ping, malformed JSON and errors over stdio";
         }
         finally
         {

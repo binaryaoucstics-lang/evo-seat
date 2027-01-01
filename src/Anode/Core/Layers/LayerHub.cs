@@ -85,6 +85,7 @@ internal sealed class LayerHub
         public long ClientStarted;
         public Point Pointer = new(60, 60);
         public WindowTarget? SelectedWindow;
+        public bool LayoutChanged;
     }
     private readonly object _state = new();
     private readonly Dictionary<string, Context> _layers = new();
@@ -118,7 +119,7 @@ internal sealed class LayerHub
             }
             return new JsonObject
             {
-                ["count"] = active ? _regions.Length : 0,
+                ["count"] = active ? _regions.Length : 0, ["maxRegions"] = 45, ["cellWidth"] = RegionWidth, ["cellHeight"] = RegionHeight,
                 ["owners"] = new JsonArray(_layers.Keys.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
                 ["closing"] = _layers.Values.Count(c => c.Closing is not null),
                 ["displayChanged"] = displayChanged,
@@ -127,7 +128,13 @@ internal sealed class LayerHub
         }
     }
 
-    internal const string InvalidLayerCount = "layerCount must be 2, 4, or 12.";
+    internal const string InvalidLayerCount = "layerCount must be 2, 4, 12, 16, 24, 32, 40, or 45.";
+    internal const int RegionWidth = 1600, RegionHeight = 900;
+    internal static bool AtLayout(Size size)
+    {
+        var actual = SeatDisplay.Measure();
+        return actual.Width == size.Width && actual.Height == size.Height && actual.Scale == 100;
+    }
     internal const int DefaultKeyHoldMs = 20;
     internal const int DefaultTypeIntervalMs = 8;
 
@@ -136,6 +143,12 @@ internal sealed class LayerHub
         2 => (2, 1),
         4 => (2, 2),
         12 => (4, 3),
+        // Fixed-cell grids. Increasing either dimension keeps every old cell.
+        16 => (4, 4),
+        24 => (4, 6),
+        32 => (4, 8),
+        40 => (5, 8),
+        45 => (5, 9),
         _ => default
     };
 
@@ -144,13 +157,13 @@ internal sealed class LayerHub
     internal static Size DefaultLayoutSize(int count)
     {
         var (columns, rows) = Grid(count);
-        return new Size(Daemon.SeatOptions.DefaultWidth * columns, Daemon.SeatOptions.DefaultHeight * rows);
+        return new Size(RegionWidth * columns, RegionHeight * rows);
     }
 
     internal static bool FitsLayout(Size screen, int count)
     {
         var (columns, rows) = Grid(count);
-        return columns > 0 && screen.Width >= 1280 * columns && screen.Height >= 720 * rows;
+        return columns > 0 && screen.Width >= RegionWidth * columns && screen.Height >= RegionHeight * rows;
     }
 
     internal static Rectangle[] Regions(Size screen, int count)
@@ -158,8 +171,7 @@ internal sealed class LayerHub
         var (columns, rows) = Grid(count);
         if (columns == 0) throw new ArgumentException(InvalidLayerCount);
         if (!FitsLayout(screen, count))
-            throw new ArgumentException($"{count} layers need at least {1280 * columns}x{720 * rows}. "
-                + $"Start at {1440 * columns}x{900 * rows} for {count} 1440x900 regions.");
+            throw new ArgumentException($"{count} layers need at least {DefaultLayoutSize(count).Width}x{DefaultLayoutSize(count).Height} for {RegionWidth}x{RegionHeight} regions.");
         int width = screen.Width / columns, height = screen.Height / rows;
         return Enumerable.Range(0, count).Select(slot => new Rectangle(slot % columns * width, slot / columns * height, width, height)).ToArray();
     }
@@ -182,9 +194,10 @@ internal sealed class LayerHub
         ["mode"] = "layered", ["agentId"] = c.Id, ["ownerAgentId"] = c.Id,
         ["leaseToken"] = token ? c.Token : null, ["slot"] = c.Slot, ["layerCount"] = _regions.Length,
         ["expiresInMs"] = Math.Max(0, c.Expires - Environment.TickCount64),
+        ["layoutChanged"] = c.LayoutChanged,
         ["region"] = new JsonObject { ["x"] = c.Windows.Bounds.X, ["y"] = c.Windows.Bounds.Y,
             ["width"] = c.Windows.Bounds.Width, ["height"] = c.Windows.Bounds.Height },
-        ["summary"] = "You own an independent layer. Coordinates are layer-local; physical input takes short turns. Release closes only your registered apps."
+        ["summary"] = "You own an independent layer. Coordinates are layer-local. Touch and field writes can overlap. Mouse and keyboard take turns. Release closes only your registered apps."
     };
     public async Task<JsonObject> ManageAsync(JsonObject request)
     {
@@ -204,7 +217,7 @@ internal sealed class LayerHub
         {
             if (request.Int("layerCount") is not null || !_automaticLayout || _layers.Count < _regions.Length
                 || _layers.ContainsKey(request.Str("agentId")!) || _layers.Values.Any(layer => layer.Closing is not null)) return null;
-            next = _regions.Length switch { 2 => 4, 4 => 12, _ => 0 };
+            next = _regions.Length switch { 2 => 4, 4 => 12, 12 => 16, 16 => 24, 24 => 32, 32 => 40, 40 => 45, _ => 0 };
             if (next == 0 || InputInjector.ScreenSize() != _layoutScreen) return null;
             previous = _layoutScreen;
             regions = _regions;
@@ -214,16 +227,23 @@ internal sealed class LayerHub
         try
         {
             cancel.ThrowIfCancellationRequested();
+            LayerWindows[] live;
             lock (_state)
+            {
                 if (_layers.Count < regions.Length || _layers.Values.Any(layer => layer.Closing is not null)) return null;
+                live = _layers.Values.Select(layer => layer.Windows).ToArray();
+            }
+            var saved = live.SelectMany(w => w.SaveLayout()).ToArray();
             var size = DefaultLayoutSize(next);
             // Complete or restore the display change even if the joining client disconnects.
-            var result = await display.SetAsync(new JsonObject { ["width"] = size.Width, ["height"] = size.Height },
+            var result = await display.SetAsync(new JsonObject { ["width"] = size.Width, ["height"] = size.Height, ["scale"] = 100 },
                 stopping, liveOnly: true).ConfigureAwait(false);
-            if (InputInjector.ScreenSize() != size)
+            if (!AtLayout(size))
             {
                 await display.SetAsync(new JsonObject { ["width"] = previous.Width, ["height"] = previous.Height },
                     stopping, liveOnly: true).ConfigureAwait(false);
+                if (AtLayout(previous)) LayerWindows.RestoreLayout(saved);
+                lock (_state) foreach (var layer in _layers.Values) layer.LayoutChanged = true;
                 return Failure("layer_display", result.Str("error") ?? "Windows could not expand the desktop live.");
             }
 
@@ -232,6 +252,20 @@ internal sealed class LayerHub
                 // Keep each existing slot and all its pixel coordinates. The new cells follow those slots.
                 _regions = ExpandedRegions(regions, size, next);
                 _layoutScreen = size;
+                // A display change may move an owned window inside its cell.
+                foreach (var layer in _layers.Values) layer.LayoutChanged = true;
+            }
+            if (saved.Length > 0)
+            {
+                LayerWindows.RestoreLayout(saved);
+                // Window placement messages from Windows can arrive after the display callback.
+                await Task.Delay(80, stopping).ConfigureAwait(false);
+                LayerWindows.RestoreLayout(saved);
+                if (saved.Length >= 12)
+                {
+                    await Task.Delay(180, stopping).ConfigureAwait(false);
+                    LayerWindows.RestoreLayout(saved);
+                }
             }
             Log.Info($"layer layout expanded from {regions.Length} to {next} at {size.Width}x{size.Height}");
             return null;
@@ -372,10 +406,73 @@ internal sealed class LayerHub
         }
     }
 
+    // A proof only inspects an existing lease. Monitoring a pending/reviewed plan must
+    // not keep an absent client alive or silently transfer approval to another lease.
+    internal JsonObject AdminProof(JsonObject request)
+    {
+        lock (_state)
+        {
+            if (!_layers.TryGetValue(request.Str("agentId")!, out var c) || c.Token != request.Str("leaseToken")
+                || c.Closing is not null || c.Expires <= Environment.TickCount64 || c.Stop.IsCancellationRequested
+                || c.ClientPid is not int pid || !DesktopLease.ClientAlive(pid, c.ClientStarted))
+                return Failure("stale_lease", "Administrator requests require a live MCP client and its current background region.");
+            if (c.LayoutChanged || !AtLayout(_layoutScreen))
+                return Failure("layer_display", "Observe the current region again before requesting authorization.");
+            if (request.Bool("renew") == true) c.Expires = Environment.TickCount64 + c.TtlMs;
+            return JsonLine.Ok(new JsonObject
+            {
+                ["session"] = (int)ChildSession.CurrentSessionId(), ["host"] = Environment.ProcessId,
+                ["slot"] = c.Slot, ["x"] = c.Windows.Bounds.X, ["y"] = c.Windows.Bounds.Y,
+                ["client"] = pid, ["started"] = c.ClientStarted
+            });
+        }
+    }
+
     public async Task<JsonObject> HandleAsync(JsonObject request, CancellationToken cancel)
     {
+        var result = await HandleTurnAsync(request, cancel, null).ConfigureAwait(false);
+        if (request.Str("windowId") != null && result.Str("errorCode") is "window_reference" or "layer_target" or "layer_focus")
+            await AddRecoveryAsync(request, result, cancel).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task AddRecoveryAsync(JsonObject request, JsonObject result, CancellationToken cancel)
+    {
+        if (cancel.IsCancellationRequested) return;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        budget.CancelAfter(750);
+        try
+        {
+            Context? c;
+            lock (_state) _layers.TryGetValue(request.Str("agentId")!, out c);
+            if (c == null || c.Token != request.Str("leaseToken")) return;
+            await c.Gate.WaitAsync(budget.Token).ConfigureAwait(false);
+            string? launch;
+            try { launch = c.Desktop.LaunchForRecovery(request.Str("windowId")!); }
+            finally { c.Gate.Release(); }
+            if (launch == null) { result["recoveryUnavailable"] = true; return; }
+            var list = AgentAccess.Attach(new JsonObject { ["launchId"] = launch }, c.Id, c.Token);
+            list["op"] = "desktop.windows";
+            var view = await HandleTurnAsync(list, budget.Token, null).ConfigureAwait(false);
+            if (view.Obj("result")?["windows"] is JsonArray windows)
+            {
+                result["candidateWindows"] = windows.DeepClone(); result["candidateLaunchId"] = launch;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { result["recoveryUnavailable"] = true; }
+    }
+
+    private async Task<JsonObject> HandleTurnAsync(JsonObject request, CancellationToken cancel, string? sequenceWindow)
+    {
         string op = request.Str("op")!;
+        if (op == "desktop.sequence")
+        {
+            var args = AgentAccess.Arguments(request);
+            if (Mcp.Tools.ValidateArguments("seat_sequence", args) is { } invalid) return Failure("invalid_arguments", invalid);
+            return await RunSequenceAsync(request, args, cancel).ConfigureAwait(false);
+        }
         bool valueWrite = IsValueWrite(op, request), foreground = UsesForeground(op, request);
+        bool touch = op == "input.touch", share = valueWrite || touch;
         var shortcut = op == "input.key" ? ClipboardShortcut(request.Str("keys")!) : ClipboardAction.None;
         Context c;
         lock (_state)
@@ -396,21 +493,41 @@ internal sealed class LayerHub
         {
             await c.Gate.WaitAsync(deadline.Token).ConfigureAwait(false); entered = true;
             await _layout.EnterAsync(shared: true, deadline.Token).ConfigureAwait(false); layout = true;
-            if (InputInjector.ScreenSize() != _layoutScreen)
+            if (!AtLayout(_layoutScreen))
                 return Failure("layer_display", "The display changed. Restore the active layout before using coordinates.");
             if (!SupportsOperation(op)) return Failure("layer_unsupported", $"'{op}' requires an exclusive desktop lease. Release your region, then acquire mode=exclusive after the other regions finish.");
-            if (foreground || valueWrite)
+            if (c.LayoutChanged)
             {
-                await c.WarmAsync(op, deadline.Token).ConfigureAwait(false);
+                c.Desktop.InvalidateObservations();
+                c.SelectedWindow = null;
+                if (UsesForeground(op, request) || op is "desktop.element" or "desktop.window" or "input.touch")
+                {
+                    var stale = Failure("layout_changed", "The desktop grew. List your windows, take a screenshot or observe again before acting.");
+                    stale["started"] = false;
+                    return stale;
+                }
+            }
+            if (request.Str("windowId") is { } exact)
+            {
+                try { c.Desktop.WindowForInput(exact); }
+                catch (InvalidOperationException ex)
+                {
+                    var rejected = Failure("window_reference", ex.Message); rejected["started"] = false;
+                    return rejected;
+                }
+            }
+            if (foreground || share)
+            {
+                if (!touch) await c.WarmAsync(op, deadline.Token).ConfigureAwait(false);
                 // A provider can change focus as a side effect of a field update.
                 // Field writes can overlap each other, but not a physical input turn.
-                await _input.EnterAsync(valueWrite, deadline.Token).ConfigureAwait(false);
+                await _input.EnterAsync(share, deadline.Token).ConfigureAwait(false);
                 input = true;
             }
             waitMs = watch.Elapsed.TotalMilliseconds;
             deadline.Token.ThrowIfCancellationRequested();
             AgentAccess.Spend(request, Environment.TickCount64 - arrived);
-            Log.Info($"layer action start agent={c.Id} op={op} physical={foreground} valueWrite={valueWrite}");
+            Log.LayerTrace($"layer action start agent={c.Id} op={op} physical={foreground} valueWrite={valueWrite}");
             if (foreground) InputInjector.ReleaseHeld();
             var turn = shortcut != ClipboardAction.None ? c.Clipboard.BeginTurn() : null;
             activateMs = watch.Elapsed.TotalMilliseconds - waitMs;
@@ -419,9 +536,21 @@ internal sealed class LayerHub
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 started = true;
+                if (sequenceWindow is not null)
+                {
+                    try
+                    {
+                        if (c.Windows.SequenceTargetProblem(c.Desktop.WindowForInput(sequenceWindow)) is { } problem)
+                            return Failure("layer_target", problem);
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                    { return Failure("layer_target", ex.Message); }
+                }
                 var result = await DispatchAsync(c, op, request, deadline.Token).ConfigureAwait(false);
                 dispatchMs = watch.Elapsed.TotalMilliseconds - waitMs - activateMs;
                 delivered = result.Bool("ok") == true;
+                if (delivered && (op is "desktop.observe" or "screenshot" || op == "desktop.windows" && !request.ContainsKey("query")))
+                    c.LayoutChanged = false;
                 return result;
             }
             finally
@@ -450,7 +579,7 @@ internal sealed class LayerHub
                 {
                     try { if (foreground) { InputInjector.ReleaseHeld(); c.Windows.RememberFocus(); } }
                     catch (Exception ex) { Log.Warn($"layer {c.Id}: input cleanup failed: {ex.Message}"); }
-                    finally { _input.Exit(valueWrite); }
+                    finally { _input.Exit(share); }
                 }
             }
             finally
@@ -460,23 +589,59 @@ internal sealed class LayerHub
                 lock (_state) { c.Active--; c.Expires = Environment.TickCount64 + c.TtlMs; }
             }
             cleanupMs = watch.Elapsed.TotalMilliseconds - beforeCleanup;
-            if (started) Log.Info($"layer action end agent={c.Id} op={op}");
-            if (started) Log.Info($"layer timing agent={c.Id} op={op} waitMs={waitMs:F2} activateMs={activateMs:F2} dispatchMs={dispatchMs:F2} restoreMs={restoreMs:F2} cleanupMs={cleanupMs:F2} totalMs={watch.Elapsed.TotalMilliseconds:F2} physical={foreground} valueWrite={valueWrite}");
+            if (started) Log.LayerTrace($"layer action end agent={c.Id} op={op}");
+            if (started) Log.LayerTrace($"layer timing agent={c.Id} op={op} waitMs={waitMs:F2} activateMs={activateMs:F2} dispatchMs={dispatchMs:F2} restoreMs={restoreMs:F2} cleanupMs={cleanupMs:F2} totalMs={watch.Elapsed.TotalMilliseconds:F2} physical={foreground} valueWrite={valueWrite}");
         }
     }
     internal static bool IsValueWrite(string op, JsonObject request) =>
         op == "desktop.element" && IsValueAction(request);
 
+    private async Task<JsonObject> RunSequenceAsync(JsonObject request, JsonObject args, CancellationToken cancel)
+    {
+        Context c;
+        lock (_state)
+        {
+            if (!_layers.TryGetValue(request.Str("agentId")!, out c!) || request.Str("leaseToken") != c.Token
+                || c.Closing != null || c.Active == 0 && c.Expires <= Environment.TickCount64)
+                return Failure("stale_lease", "Acquire and observe the layer before starting a sequence.");
+        }
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel, c.Stop.Token);
+        deadline.CancelAfter(DesktopLease.StopAfterMs(request.Int("timeoutMs") ?? 60000));
+        WindowTarget target;
+        string window = args.Str("windowId")!;
+        try
+        {
+            await c.Gate.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try { target = c.Desktop.WindowForInput(window); }
+            finally { c.Gate.Release(); }
+        }
+        catch (InvalidOperationException ex)
+        {
+            var fail = Failure("not_started", ex.Message); fail["started"] = false;
+            await AddRecoveryAsync(request, fail, deadline.Token).ConfigureAwait(false);
+            return fail;
+        }
+        var result = await DesktopSequence.RunAsync(args, async (op, fields, token) =>
+        {
+            var sub = AgentAccess.Attach(fields, c.Id, c.Token);
+            sub["op"] = op;
+            bool writes = op.StartsWith("input.", StringComparison.Ordinal) || op == "desktop.element";
+            return await HandleTurnAsync(sub, token, writes ? window : null).ConfigureAwait(false);
+        }, () => WindowAccess.StillOpen(target), () => c.Windows.SequenceTargetProblem(target), deadline.Token).ConfigureAwait(false);
+        if (result.Bool("ok") != true) await AddRecoveryAsync(request, result, deadline.Token).ConfigureAwait(false);
+        return result;
+    }
+
     private static bool IsValueAction(JsonObject request) => request.Str("action") is "set_value" or "set_values";
 
     internal static bool UsesForeground(string op, JsonObject request) =>
-        op.StartsWith("input.", StringComparison.Ordinal) && op != "input.position"
+        op.StartsWith("input.", StringComparison.Ordinal) && op is not ("input.position" or "input.touch")
         || op == "desktop.window" && request.Str("action") is "focus" or "raise"
         || op == "desktop.element" && !IsValueAction(request);
 
-    internal static bool SupportsOperation(string op) => op is "screenshot" or "run" or "desktop.windows" or "desktop.observe"
+    internal static bool SupportsOperation(string op) => op is "desktop.admin" or "screenshot" or "run" or "desktop.capabilities" or "desktop.windows" or "desktop.observe" or "desktop.sequence"
         or "desktop.wait" or "desktop.window" or "desktop.element" or "input.move" or "input.click"
-        or "input.drag" or "input.scroll" or "input.key" or "input.text" or "input.position" or "clipboard.read" or "clipboard.write"
+        or "input.drag" or "input.touch" or "input.scroll" or "input.key" or "input.text" or "input.position" or "clipboard.read" or "clipboard.write"
         or "desktop.launch.status";
 
     internal enum ClipboardAction { None, Copy, Cut, Paste }
@@ -501,6 +666,14 @@ internal sealed class LayerHub
     }
     private static async Task<JsonObject> DispatchAsync(Context c, string op, JsonObject r, CancellationToken cancel)
     {
+        if (op == "input.touch")
+        {
+            var target = c.Desktop.WindowForInput(r.Str("windowId")!);
+            c.Desktop.InvalidateObservations();
+            return await TouchFrames.Shared.Submit(c.Slot, c.Windows, target, InputInjector.ScreenSize(), r, cancel).ConfigureAwait(false);
+        }
+        if (op == "desktop.capabilities")
+            return JsonLine.Ok(SeatCapabilities.Read(r.Bool("probeCapture") ?? true, region: c.Windows.Bounds));
         if (op == "clipboard.read") return JsonLine.Ok(new JsonObject { ["text"] = c.Clipboard.ReadText() });
         if (op == "clipboard.write") { c.Clipboard.WriteText(r.Str("text")!); return JsonLine.Ok(); }
         if (op == "screenshot")
@@ -519,8 +692,14 @@ internal sealed class LayerHub
                 var args = launch["args"] as JsonArray ?? new JsonArray();
                 if (args.Any(a => a?.ToString().StartsWith("--user-data-dir", StringComparison.OrdinalIgnoreCase) == true))
                     return Seat.SeatHost.LaunchRefused("Layered browser launches manage their own unique profile; omit --user-data-dir.", "layer_profile");
+                string profile = Path.Combine(Env.StateDirectory, "layers", c.Token, "browser");
+                try { Core.Browser.SeatBrowser.InitializeOwnedProfile(profile); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return Seat.SeatHost.LaunchRefused("Could not initialize the layer browser profile: " + ex.Message, "layer_profile");
+                }
                 args.Insert(0, "--no-first-run");
-                args.Insert(0, "--user-data-dir=" + Path.Combine(Env.StateDirectory, "layers", c.Token, "browser"));
+                args.Insert(0, "--user-data-dir=" + profile);
                 launch["args"] = args;
             }
             string launchId = Guid.NewGuid().ToString("N");

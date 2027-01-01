@@ -188,6 +188,29 @@ internal static class Log
 
     public static void SetRole(string role) => _role = role;
 
+    // Timing traces are high volume and must not serialize touch delivery on a file lock.
+    // Keep normal diagnostics, including all warnings, on the existing synchronous path.
+    private static readonly System.Threading.Channels.Channel<string> LayerLines =
+        System.Threading.Channels.Channel.CreateBounded<string>(4096);
+    private static int _tracing;
+    internal static void LayerTrace(string message)
+    {
+        if (Volatile.Read(ref _diverted) != null) { Info(message); return; }
+        if (Interlocked.Exchange(ref _tracing, 1) == 0) _ = Task.Run(TraceLoop);
+        if (!LayerLines.Writer.TryWrite(Line("INFO", message))) Info(message);
+    }
+    private static async Task TraceLoop()
+    {
+        var group = new List<string>(128);
+        while (await LayerLines.Reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            await Task.Delay(12).ConfigureAwait(false);
+            group.Clear();
+            while (group.Count < 128 && LayerLines.Reader.TryRead(out var s)) group.Add(s);
+            if (group.Count != 0) WriteLine(string.Join(System.Environment.NewLine, group));
+        }
+    }
+
     public static void Info(string message) => Write("INFO", message);
     public static void Warn(string message) => Write("WARN", message);
     public static void Error(string message) => Write("ERR ", message);
@@ -195,10 +218,11 @@ internal static class Log
     public static void Error(string message, Exception ex) =>
         Write("ERR ", $"{message}: {ex.GetType().Name}: {ex.Message}");
 
-    private static void Write(string level, string message)
+    private static string Line(string level, string message) =>
+        $"{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} {level} [{_role}] pid={System.Environment.ProcessId} {message}";
+    private static void Write(string level, string message) => WriteLine(Line(level, message));
+    private static void WriteLine(string line)
     {
-        // One format in every culture: a Thai Windows would otherwise write year 2569, a Finnish one 23.34.16.
-        string line = $"{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} {level} [{_role}] pid={System.Environment.ProcessId} {message}";
         string path = Env.LogPath;
         string? error = null;
         lock (Gate)

@@ -3,7 +3,7 @@ namespace Anode.Cli;
 /// <summary>Opt-in live fixture: it refuses to create a window on the parent desktop.</summary>
 internal static class DesktopFixture
 {
-    public static int Run()
+    public static int Run(bool verifySequence = false)
     {
         try { Seat.SeatHost.VerifyCurrentSession(); }
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 3; }
@@ -32,10 +32,22 @@ internal static class DesktopFixture
         System.Windows.Automation.AutomationProperties.SetName(numericRange, "Numeric preview level");
         var rangeHost = new System.Windows.Forms.Integration.ElementHost { Location = new Point(24, 356), Size = new Size(540, 35), Child = numericRange };
         form.Controls.AddRange(new Control[] { text, apply, prepare, status, check, secret, list, readOnly, range, rangeHost });
+        bool passed = false;
+        if (verifySequence) form.Shown += async (_, _) =>
+        {
+            var target = Core.Desktop.WindowAccess.Identify(form.Handle);
+            try
+            {
+                await Task.Run(() => SequenceChecks.LiveForm(target));
+                passed = status.Text == "Applied: fixture changed" && check.Checked && text.Text == "fixture changed";
+                form.Text = passed ? "Sequence fixture: PASS" : "Sequence fixture: unexpected final state";
+            }
+            catch (Exception ex) { form.Text = "Sequence fixture: FAIL " + ex.Message; }
+        };
         using var timer = new System.Windows.Forms.Timer { Interval = 600_000 };
         timer.Tick += (_, _) => form.Close();
         timer.Start();
         Application.Run(form);
-        return 0;
+        return verifySequence && !passed ? 1 : 0;
     }
 }

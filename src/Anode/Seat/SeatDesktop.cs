@@ -49,6 +49,17 @@ internal static class SeatDesktop
         throw new InvalidOperationException("Windows did not let EVO Seat switch to its desktop after sign-in.");
     }
 
+    internal static string FullName => @"WinSta0\" + Name;
+
+    internal static int StartOnSeat(string[] role)
+    {
+        uint session=Core.Session.ChildSession.CurrentSessionId();
+        if(session is 0 or uint.MaxValue || session==Win.WTSGetActiveConsoleSessionId() || !IsActive())
+            throw new InvalidOperationException("The verified child desktop is unavailable.");
+        return DetachedProcess.Start(Env.ExecutablePath, ["--channel",Env.Channel,..role],
+            AppContext.BaseDirectory, desktop: FullName);
+    }
+
     internal static void VerifyHostDesktop()
     {
         if (!HasName(GetThreadDesktop(GetCurrentThreadId()), Name))

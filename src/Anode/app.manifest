@@ -5,8 +5,8 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- Anode runs unelevated. Only `anode setup` re-launches itself elevated,
-             and only to flip the two machine settings child sessions require. -->
+        <!-- The ordinary seat stays unelevated. Setup and a user-requested
+             per-plan review are separate invocations. No UIAccess exemption. -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>

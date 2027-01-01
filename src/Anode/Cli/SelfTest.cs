@@ -143,9 +143,15 @@ internal static class SelfTest
         Check(results, "Steam launch placement", SteamChecks.Launch);
         Check(results, "Steam namespace links", SteamChecks.Links);
         Check(results, "desktop references", DesktopChecks.References);
+        Check(results, "ordered desktop actions", () => SequenceChecks.Run().GetAwaiter().GetResult());
+        Check(results, "window recovery scope", () => SequenceChecks.Recovery().GetAwaiter().GetResult());
         Check(results, "desktop dispatch", () => DesktopChecks.Dispatch().GetAwaiter().GetResult());
         Check(results, "layer desktop isolation", () => LayerChecks.DesktopIsolation().GetAwaiter().GetResult());
         Check(results, "layer layouts", () => LayerChecks.RegionLayouts().GetAwaiter().GetResult());
+        Check(results, "Windows multi-touch", TouchChecks.Validate);
+        Check(results, "admin plan validation", AdminChecks.Validate);
+        Check(results, "task authorization", AdminChecks.Lifecycle);
+        Check(results, "approval transport", () => AdminChecks.Transport().GetAwaiter().GetResult());
         Check(results, "layer input scheduling", () => LayerChecks.InputScheduling().GetAwaiter().GetResult());
         Check(results, "desktop value batches", () => LayerChecks.BatchWrites().GetAwaiter().GetResult());
         Check(results, "native session lookup", LayerChecks.SessionLookup);

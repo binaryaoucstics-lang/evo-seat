@@ -174,6 +174,8 @@ internal static class SeatHost
             return JsonLine.Fail("The EVO Seat desktop is not active. Reconnect its viewer before continuing.");
         if (Mcp.Tools.ValidateOperation(op, AgentAccess.Arguments(request)) is { } badArgs) return JsonLine.Fail(badArgs);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(DesktopStopping.Token, connection);
+        if (op == "admin.probe") return Layers.AdminProof(request);
+        if (op == "desktop.admin") return LayerHub.Failure("approval_required", "Only the parent viewer can process approval requests.");
         if (op == "lease")
         {
             if (request.Str("mode") == ForegroundHost.Mode)
@@ -198,13 +200,13 @@ internal static class SeatHost
                     {
                         if (await Display.RestoredAsync(cancel.Token, request).ConfigureAwait(false) is { } restoring)
                             return restoring;
-                        var screen = InputInjector.ScreenSize();
                         var size = LayerHub.DefaultLayoutSize(count);
-                        if (!LayerHub.FitsLayout(screen, count) || (request.Int("layerCount") is null && screen != size))
+                        if (!LayerHub.AtLayout(size))
                         {
-                            var resized = await Display.SetAsync(new JsonObject { ["width"] = size.Width, ["height"] = size.Height },
+                            var resized = await Display.SetAsync(new JsonObject { ["width"] = size.Width, ["height"] = size.Height, ["scale"] = 100 },
                                 cancel.Token).ConfigureAwait(false);
-                            if (!LayerHub.FitsLayout(InputInjector.ScreenSize(), count)) return resized;
+                            if (!LayerHub.AtLayout(size)) return LayerHub.Failure("layer_display",
+                                resized.Str("error") ?? "The requested 1600x900-per-region display at 100% scale was not applied.");
                         }
                     }
                     if (acquiring && await Layers.GrowForAcquireAsync(request, Display, cancel.Token, DesktopStopping.Token).ConfigureAwait(false) is { } growthError)
@@ -228,10 +230,12 @@ internal static class SeatHost
             finally { ModeGate.Release(); }
             return await layerChange.WaitAsync(cancel.Token).ConfigureAwait(false);
         }
-        if (AgentAccess.RequiresLease(op) && Layers.Contains(request.Str("agentId")))
+        if ((AgentAccess.RequiresLease(op) || op == "desktop.capabilities") && Layers.Contains(request.Str("agentId")))
             return await Layers.HandleAsync(request, cancel.Token).ConfigureAwait(false);
         if (AgentAccess.RequiresLease(op) && Layers.Any)
             return LayerHub.Failure("seat_busy", "Acquire your own layer before using the active layered desktop.");
+        if (op == "input.touch") return LayerHub.Failure("layer_required", "Touch gestures require a background region and its exact windowId.");
+        if (op == "desktop.sequence") return LayerHub.Failure("layer_required", "seat_sequence requires a background region with exact input targeting.");
         return await Lease.HandleAsync(request, HandleOwnedAsync, cancel.Token).ConfigureAwait(false);
     }
 

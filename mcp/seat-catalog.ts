@@ -2,9 +2,9 @@ import type { Tool } from "@earendil-works/pi-mcp";
 
 const groups: Record<string, readonly string[]> = {
   common: ["seat_run", "seat_windows", "seat_observe", "seat_element", "seat_wait", "seat_screenshot", "seat_window", "seat_click", "seat_key", "seat_type"],
-  input: ["seat_move", "seat_drag", "seat_scroll", "seat_clipboard_read", "seat_clipboard_write"],
+  input: ["seat_touch", "seat_sequence", "seat_move", "seat_drag", "seat_scroll", "seat_clipboard_read", "seat_clipboard_write"],
   diagnostics: ["anode_guide", "seat_status", "seat_capabilities", "seat_lease", "seat_launch_status"],
-  desktop: ["seat_browser", "seat_display", "seat_exec", "seat_job", "seat_processes", "seat_kill_process"],
+  desktop: ["seat_admin", "seat_browser", "seat_display", "seat_exec", "seat_job", "seat_processes", "seat_kill_process"],
   audio: ["seat_audio_status", "seat_audio_listen", "seat_audio_play", "seat_audio_stop"],
   android: ["android_status", "android_emulator", "android_studio"],
   steam: ["steam_status", "steam_launch"],
@@ -13,6 +13,8 @@ const groups: Record<string, readonly string[]> = {
 const groupOf = new Map(Object.entries(groups).flatMap(([group, names]) => names.map(name => [name, group] as const)));
 const audioSummary = "Capture seat audio metrics (duration, peak and silence); audio samples are omitted from model input.";
 const examples: Record<string, Record<string, unknown>> = {
+  seat_admin: { action: "request", scope: "once", reason: "Check elevation on this background desktop", steps: [{ kind: "verify" }] },
+  seat_touch: { windowId: "w_…", contacts: [{ points: [{ x: 90, y: 110 }, { x: 180, y: 250 }] }] },
   seat_run: { path: "C:\\Apps\\App.exe", args: [] }, seat_windows: {},
   seat_observe: { windowId: "w_…" },
   seat_screenshot: {},

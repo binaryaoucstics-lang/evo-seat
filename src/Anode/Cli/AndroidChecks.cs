@@ -496,9 +496,15 @@ internal static class AndroidChecks
             && seen.ArgumentList.SequenceEqual(new[] { $"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--new-window", "https://play.google.com/console" }),
             "Chrome was not opened on the seat profile: " + opened.ToJsonString());
         Require(opened.Obj("result")!.Str("summary")!.Contains("never enter a password"), "the result does not forbid signing in");
+        string localState = Path.Combine(profile, "Local State");
+        var preferences = JsonNode.Parse(File.ReadAllText(localState))!["password_manager"]!;
+        Require(preferences["os_password_blank"]!.GetValue<bool>() == false &&
+            preferences["os_password_last_changed"]!.GetValue<string>() == "9223372036854775807", "new Seat profile was not initialized");
+        File.WriteAllText(localState, """{"existingProfile":"keep"}""");
         Directory.CreateDirectory(Path.Combine(profile, "Default"));
         Require(SeatBrowser.Open(new JsonObject(), fixture.Get, _ => null, info => { seen = info; return null; }).Obj("result")?.Bool("newProfile") == false
             && seen!.ArgumentList.Last() == "about:blank", "a used profile was reported as new");
+        Require(File.ReadAllText(localState) == """{"existingProfile":"keep"}""", "existing Seat profile was overwritten");
 
         string edge = Path.Combine(fixture.Root, "Edge", "msedge.exe");
         Fixture.Write(edge, "");

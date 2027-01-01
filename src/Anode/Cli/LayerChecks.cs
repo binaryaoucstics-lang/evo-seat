@@ -28,35 +28,58 @@ internal static class LayerChecks
 
     public static async Task<string> RegionLayouts()
     {
-        var dual = LayerHub.Regions(new Size(2880, 900), 2);
-        var quad = LayerHub.Regions(new Size(2880, 1800), 4);
-        var twelve = LayerHub.Regions(new Size(5760, 2700), 12);
-        Require(dual.SequenceEqual(new[] { new Rectangle(0, 0, 1440, 900), new Rectangle(1440, 0, 1440, 900) }), "Default dual layout changed.");
-        Require(quad.SequenceEqual(new[] { new Rectangle(0, 0, 1440, 900), new Rectangle(1440, 0, 1440, 900), new Rectangle(0, 900, 1440, 900), new Rectangle(1440, 900, 1440, 900) }), "Four-region placement is incorrect.");
-        Require(twelve.Length == 12 && twelve[3].Location == new Point(4320, 0) && twelve[4].Location == new Point(0, 900)
-            && twelve[11].Location == new Point(4320, 1800) && twelve.All(r => r.Size == new Size(1440, 900)), "Twelve-region placement is incorrect.");
+        var dual = LayerHub.Regions(new Size(3200, 900), 2);
+        var quad = LayerHub.Regions(new Size(3200, 1800), 4);
+        var twelve = LayerHub.Regions(new Size(6400, 2700), 12);
+        Require(dual.SequenceEqual(new[] { new Rectangle(0, 0, 1600, 900), new Rectangle(1600, 0, 1600, 900) }), "Default dual layout changed.");
+        Require(quad.SequenceEqual(new[] { new Rectangle(0, 0, 1600, 900), new Rectangle(1600, 0, 1600, 900), new Rectangle(0, 900, 1600, 900), new Rectangle(1600, 900, 1600, 900) }), "Four-region placement is incorrect.");
+        Require(twelve.Length == 12 && twelve[3].Location == new Point(4800, 0) && twelve[4].Location == new Point(0, 900)
+            && twelve[11].Location == new Point(4800, 1800) && twelve.All(r => r.Size == new Size(1600, 900)), "Twelve-region placement is incorrect.");
         Require(quad.All(r => quad.Count(other => r.IntersectsWith(other)) == 1)
             && twelve.All(r => twelve.Count(other => r.IntersectsWith(other)) == 1), "Regions overlap.");
-        var grownQuad = LayerHub.ExpandedRegions(dual, new Size(2880, 1800), 4);
-        var grownTwelve = LayerHub.ExpandedRegions(grownQuad, new Size(5760, 2700), 12);
+        var grownQuad = LayerHub.ExpandedRegions(dual, new Size(3200, 1800), 4);
+        var grownTwelve = LayerHub.ExpandedRegions(grownQuad, new Size(6400, 2700), 12);
         Require(grownQuad.SequenceEqual(quad) && grownTwelve.Take(4).SequenceEqual(quad)
             && grownTwelve.ToHashSet().SetEquals(twelve), "Growing the layout moved an existing slot or lost a cell.");
-        foreach (int count in new[] { 0, 1, 3, 5, 11, 13 })
+        var previous = grownTwelve;
+        foreach (var (count, columns, rows) in new[] { (16, 4, 4), (24, 4, 6), (32, 4, 8), (40, 5, 8), (45, 5, 9) })
+        {
+            var size = LayerHub.DefaultLayoutSize(count);
+            Require(size == new Size(1600 * columns, 900 * rows) && size.Width <= 8192 && size.Height <= 8192,
+                "Unexpected expanded display size.");
+            var fixedRegions = LayerHub.Regions(size, count);
+            var grown = LayerHub.ExpandedRegions(previous, size, count);
+            Require(grown.Length == count && grown.Take(previous.Length).SequenceEqual(previous)
+                && grown.ToHashSet().SetEquals(fixedRegions) && grown.All(cell =>
+                    cell.Size == new Size(1600, 900) && new Rectangle(Point.Empty, size).Contains(cell)
+                    && grown.Count(other => cell.IntersectsWith(other)) == 1),
+                "Expanded cells changed size, moved, overlapped, or went out of bounds.");
+            Require(LayerHub.FitsLayout(new Size(1600 * columns, 900 * rows), count)
+                && !LayerHub.FitsLayout(new Size(1600 * columns - 1, 900 * rows), count)
+                && !LayerHub.FitsLayout(new Size(1600 * columns, 900 * rows - 1), count),
+                "Unexpected minimum display for an expanded grid.");
+            previous = grown;
+        }
+        foreach (int count in new[] { 0, 1, 3, 5, 11, 13, 23, 33, 44, 46, 64 })
         {
             bool refused = false;
-            try { LayerHub.Regions(new Size(2880, 1800), count); } catch (ArgumentException) { refused = true; }
+            try { LayerHub.Regions(new Size(3200, 1800), count); } catch (ArgumentException) { refused = true; }
             Require(refused, "An unsupported region count was accepted.");
         }
-        foreach (var (size, count) in new[] { (new Size(2880, 900), 4), (new Size(5119, 2700), 12), (new Size(5760, 2159), 12) })
+        foreach (var (size, count) in new[] { (new Size(3199, 900), 2), (new Size(3200, 899), 2),
+            (new Size(3199, 1800), 4), (new Size(3200, 1799), 4),
+            (new Size(6399, 2700), 12), (new Size(6400, 2699), 12) })
         {
             bool small = false;
             try { LayerHub.Regions(size, count); } catch (ArgumentException) { small = true; }
             Require(small, $"{count} regions accepted an undersized display.");
         }
+        Require(LayerHub.StartupArguments(45).SequenceEqual(new[] { "--hidden", "--width", "8000", "--height", "8100" })
+            && previous.Length == 45 && previous.Contains(new Rectangle(6400,7200,1600,900)), "45-wide startup or bottom-right cell incorrect.");
         Require(LayerHub.StartupArguments(4).Last() == "1800" && LayerHub.StartupArguments(2).Last() == "900"
             && LayerHub.StartupArguments(0).SequenceEqual(new[] { "--hidden" })
-            && LayerHub.StartupArguments(12).SequenceEqual(new[] { "--hidden", "--width", "5760", "--height", "2700" }), "Startup dimensions are incorrect.");
-        foreach (int count in new[] { 2, 4, 12 })
+            && LayerHub.StartupArguments(12).SequenceEqual(new[] { "--hidden", "--width", "6400", "--height", "2700" }), "Startup dimensions are incorrect.");
+        foreach (int count in new[] { 2, 4, 12, 16, 24, 32, 40, 45 })
             Require(Mcp.Tools.ValidateArguments("seat_lease", new() { ["action"] = "acquire", ["mode"] = "layered", ["layerCount"] = count }) is null,
                 $"The schema rejected {count} regions.");
         foreach (var invalid in new[] {
@@ -67,13 +90,13 @@ internal static class LayerChecks
         var target = new WindowTarget(100, 10, 1000);
         Task<JsonObject> Worker(JsonObject request, CancellationToken _)
         {
-            JsonObject window = new() { ["target"] = target.ToJson(), ["pid"] = 10, ["title"] = "bottom right", ["bounds"] = WindowAccess.RectangleJson(new Rectangle(1450, 920, 1000, 700)) };
+            JsonObject window = new() { ["target"] = target.ToJson(), ["pid"] = 10, ["title"] = "bottom right", ["bounds"] = WindowAccess.RectangleJson(new Rectangle(1610, 920, 1000, 700)) };
             if (request.Str("op") == "windows") return Task.FromResult(new JsonObject { ["windows"] = new JsonArray(window) });
             if (request.Str("op") == "observe") return Task.FromResult(new JsonObject { ["window"] = window, ["elements"] = new JsonArray(new JsonObject {
-                ["id"] = "e0", ["role"] = "Edit", ["actions"] = new JsonArray("focus"), ["bounds"] = WindowAccess.RectangleJson(new Rectangle(1470, 940, 200, 80)),
+                ["id"] = "e0", ["role"] = "Edit", ["actions"] = new JsonArray("focus"), ["bounds"] = WindowAccess.RectangleJson(new Rectangle(1630, 940, 200, 80)),
                 ["path"] = new JsonArray(0), ["runtimeId"] = new JsonArray(1, 2), ["processId"] = 10,
                 ["nativeWindow"] = 101, ["nativeReference"] = true }) });
-            Require(request.Obj("element")?.Obj("bounds")?.Int("x") == 1470 && request.Obj("element")?.Obj("bounds")?.Int("y") == 940, "Bottom-row private geometry was not global.");
+            Require(request.Obj("element")?.Obj("bounds")?.Int("x") == 1630 && request.Obj("element")?.Obj("bounds")?.Int("y") == 940, "Bottom-row private geometry was not global.");
             Require(request.Obj("element")?.Int("nativeWindow") == 101, "Native control identity did not reach the action worker.");
             Require(DesktopWorker.UsesNativeReference(request), "The native snapshot did not select the native action worker.");
             return Task.FromResult(new JsonObject { ["note"] = "focused" });
@@ -85,7 +108,7 @@ internal static class LayerChecks
         Require(observation["elements"]![0]!["nativeWindow"] is null && observation["elements"]![0]!["nativeReference"] is null,
             "Native control identity leaked into a public observation.");
         await bottom.HandleAsync("desktop.element", new() { ["snapshotId"] = observation.Str("snapshotId"), ["elementId"] = "e0", ["action"] = "focus" }).ConfigureAwait(false);
-        return "2, 4, and 12 nonoverlapping regions, display/count/schema rejection, startup sizes and bottom-row public/private geometry; no desktop I/O";
+        return "2, 4, 12, 16, 24, 32, 40 and 45 nonoverlapping regions, display/count/schema rejection, startup sizes and bottom-row public/private geometry; no desktop I/O";
     }
 
     public static async Task<string> InputScheduling()

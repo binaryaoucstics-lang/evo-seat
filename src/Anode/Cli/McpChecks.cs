@@ -340,6 +340,15 @@ internal static class McpChecks
             "seat_element" => new JsonObject { ["snapshotId"] = "s1", ["elementId"] = "e1", ["action"] = "scroll", ["direction"] = "down" },
             "seat_run" => new JsonObject { ["path"] = "notepad.exe" },
             "seat_key" => new JsonObject { ["keys"] = "enter" },
+            "seat_admin" => field == "scope" || (field == "action" && value.ToString()=="request")
+                ? new JsonObject { ["action"]="request", ["scope"]="once", ["reason"]="Read-only check",
+                    ["steps"]=new JsonArray(new JsonObject { ["kind"]="verify" }) }
+                : field=="step" || value.ToString()=="run"
+                    ? new JsonObject { ["action"]="run", ["requestId"]=Guid.NewGuid().ToString("N"), ["step"]=1 }
+                    : new JsonObject { ["requestId"]=Guid.NewGuid().ToString("N") },
+            "seat_touch" => new JsonObject { ["windowId"]="w1", ["contacts"]=new JsonArray(new JsonObject {
+                ["points"]=new JsonArray(new JsonObject { ["x"]=1, ["y"]=1 }) }) },
+            "seat_drag" => new JsonObject { ["fromX"] = 1, ["fromY"] = 1, ["toX"] = 2, ["toY"] = 2 },
             "seat_type" => new JsonObject { ["text"] = "a" },
             "seat_display" => new JsonObject { ["width"] = 1280, ["height"] = 720 },
             "android_emulator" => field switch

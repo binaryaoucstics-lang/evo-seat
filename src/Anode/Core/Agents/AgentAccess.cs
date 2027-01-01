@@ -6,7 +6,7 @@ namespace Anode.Core.Agents;
 /// <summary>Cooperative ownership within one Windows identity, not an authentication boundary.</summary>
 internal static class AgentAccess
 {
-    public static bool RequiresLease(string op) => op == "desktop.launch.status" || op.StartsWith("input.", StringComparison.Ordinal)
+    public static bool RequiresLease(string op) => op is "desktop.launch.status" or "admin.probe" || op.StartsWith("input.", StringComparison.Ordinal)
         || op.StartsWith("clipboard.", StringComparison.Ordinal)
         || op.StartsWith("desktop.", StringComparison.Ordinal) && op != "desktop.capabilities"
         || op.StartsWith("gamepad.", StringComparison.Ordinal) && op != "gamepad.state"

@@ -18,7 +18,8 @@ internal static class DesktopPresentation
         if (node.Str("toggleState") is { } toggle) parts.Add("toggle: " + toggle);
         if (node.Bool("selected") is bool selected) parts.Add(selected ? "selected" : "not selected");
         if (node.Str("expandState") is { } expanded) parts.Add(expanded);
-        if (node.Obj("range") is { } range) parts.Add($"value: {range["value"]} ({range["minimum"]}–{range["maximum"]})");
+        if (node.Obj("range") is { } range) parts.Add($"value: {range["value"]} ({range["minimum"]}–{range["maximum"]})"
+            + (range.Str("displayText") is { } shown ? $"; display: {shown}" : ""));
         if (node.Obj("scroll") is { } scroll) parts.Add($"scroll: horizontal {scroll["horizontalPercent"]}%, vertical {scroll["verticalPercent"]}%");
         return Line(string.Join("; ", parts));
     }
@@ -37,6 +38,8 @@ internal static class DesktopPresentation
             text.AppendLine($"{windows.Count} seat window(s). Use windowId with seat_observe.");
             foreach (var window in windows.OfType<JsonObject>())
                 text.AppendLine($"{window.Str("windowId")}  {Line(window.Str("process"))} (pid {window.Int("pid")})  {Line(window.Str("title"))}"
+                    + (window.Str("role") is { } role ? $" [{role}]" : "")
+                    + (window.Str("ownerWindowId") is { } owner ? $" [owner: {owner}]" : "")
                     + (window.Bool("foreground") == true ? " [foreground]" : "") + (window.Bool("minimized") == true ? " [minimized]" : ""));
         }
         else if (result["elements"] is JsonArray elements)

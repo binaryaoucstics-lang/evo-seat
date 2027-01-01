@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Diagnostics;
 using Anode.Core.Bridge;
+using Anode.Core.Authorization;
 using Anode.Core.Display;
 using Anode.Core.Launch;
 using Anode.Core.Session;
@@ -42,6 +43,7 @@ internal sealed class AnodeDaemon : IDisposable
     private int _quitting;
     private volatile bool _messageLoopEnded;
 
+    private readonly AdminManager _admin;
     private SeatWindow? _window;
     private JsonPipeServer? _control;
     private System.Threading.Timer? _deskWatch;
@@ -66,6 +68,7 @@ internal sealed class AnodeDaemon : IDisposable
         Action<int>? exitProcess = null, TimeSpan? quitGrace = null, Func<int?>? forceGuest = null)
     {
         _options = options;
+        _admin = new AdminManager(ProveAsync, NotifyAdmin);
         _promptForCredentials = options.PromptForCredentials;
         _findChild = findChild ?? ChildSession.TryGetId;
         _blockingSummary = blockingSummary ?? Preconditions.BlockingSummary;
@@ -131,6 +134,7 @@ internal sealed class AnodeDaemon : IDisposable
         try { if (_options.ConfigureBackgroundRendering) BackgroundRendering.Configure(); }
         catch (Exception ex) { Log.Warn("Background rendering could not be configured: " + ex.Message); }
         _window = new SeatWindow(_options);
+        _window.AdminRequested += () => AdminPanel.Open(_admin);
         _window.StopSeatRequested += () => _ = StopSeatAsync("stopped from the viewer");
         _window.ReconnectRequested += () => _ = ReconnectAsync();
         _window.SignInRequested += () => _ = ReconnectAsync(promptForCredentials: true);
@@ -729,6 +733,7 @@ internal sealed class AnodeDaemon : IDisposable
 
     private void CancelBringUp(bool countStop = false)
     {
+        _admin.RevokeAll();
         lock (_lifecycleGate)
         {
             // Counted with the flag, so work that checks under the gate sees a stop as soon as it begins.
@@ -838,6 +843,11 @@ internal sealed class AnodeDaemon : IDisposable
                 return JsonLine.Ok(new JsonObject { ["checks"] = array });
             }
 
+            case "desktop.admin":
+                return await _admin.Handle(request, connection).ConfigureAwait(false);
+            case "admin.probe":
+                return JsonLine.Fail("Internal operation.");
+
             case "seat.stop":
             case "kill":
                 return await StopSeatAsync(request.Str("reason") ?? "requested").ConfigureAwait(false);
@@ -857,6 +867,8 @@ internal sealed class AnodeDaemon : IDisposable
                     var started = await StartSeatAsync(stopVersion).WaitAsync(connection).ConfigureAwait(false);
                     if (started.Bool("ok") != true) return started;
                 }
+                if (request.Str("action") == "release")
+                    await _admin.Release(request.Str("agentId"), request.Str("leaseToken")).ConfigureAwait(false);
                 var lease = await ForwardToSeatAsync(op, request, connection).ConfigureAwait(false);
                 if (_options.AutoMonitor && lease.Bool("leaseStarted") == true && _window is { } viewer)
                 {
@@ -948,6 +960,24 @@ internal sealed class AnodeDaemon : IDisposable
 
         if (response.Bool("ok") != true && !seat.IsConnected) MarkSeatDetached(seat);
         return response;
+    }
+
+    private void NotifyAdmin() => _window?.NotifyAdmin(_admin);
+
+    private async Task<AdminOwner?> ProveAsync(string agent, string token, bool renew, CancellationToken cancel)
+    {
+        if (!_hostReady || _state != "ready" || _stopRequested || _window is null || _quitting != 0) return null;
+        var request = Core.Agents.AgentAccess.Attach(new JsonObject { ["timeoutMs"] = 2500, ["renew"] = renew }, agent, token);
+        var reply = await ForwardToSeatAsync("admin.probe", request, cancel).ConfigureAwait(false);
+        if (reply.Bool("ok") != true || reply.Obj("result") is not { } p || p.Int("session") is not int session ||
+            p.Int("host") is not int host || p.Int("client") is not int client || p.Int("slot") is not int slot ||
+            p.Int("x") is not int x || p.Int("y") is not int y || p["started"] is not JsonValue start ||
+            !start.TryGetValue<long>(out long ticks)) return null;
+        lock (_lifecycleGate)
+            if (!_hostReady || _state != "ready" || _stopRequested || _quitting != 0 || _hostIdentity?.Pid != host ||
+                _sessionId != session || _findChild() != session) return null;
+        if (HostExited() || !ChildSession.ProcessInSession(host, (uint)session)) return null;
+        return new(agent, token, session, host, slot, x, y, client, ticks);
     }
 
     private static (int, DateTime)? HostIdentity(int? pid)
@@ -1294,6 +1324,7 @@ internal sealed class AnodeDaemon : IDisposable
 
     private void SetState(string state, string message)
     {
+        if (state != "ready") _admin.RevokeAll();
         lock (_lifecycleGate)
         {
             if (state is "error" or "logon-error" or "detached") _lastError = message;
@@ -1323,6 +1354,7 @@ internal sealed class AnodeDaemon : IDisposable
 
     public void Dispose()
     {
+        _admin.RevokeAll();
         _deskWatch?.Dispose();
         _bringUpCancellation.Cancel();
         DisposeSeatClient();

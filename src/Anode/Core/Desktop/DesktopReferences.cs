@@ -7,21 +7,39 @@ internal sealed class DesktopReferences
 {
     private sealed record Entry<T>(T Value, DateTime Expires);
     private readonly Dictionary<string, Entry<WindowTarget>> _windows = new();
+    // A short-lived recovery hint grants no access. Only a fresh scoped enumeration can
+    // turn a candidate into an actionable reference; never try to revive a closed handle.
+    private readonly Dictionary<string, Entry<string>> _launchHints = new();
     private readonly Dictionary<string, Entry<JsonObject>> _observations = new();
     private readonly Func<DateTime> _now;
     public DesktopReferences(Func<DateTime>? now = null) => _now = now ?? (() => DateTime.UtcNow);
 
-    public string RememberWindow(WindowTarget target)
+    public string RememberWindow(WindowTarget target, string? launchId = null)
     {
         Prune(_windows, 256);
         string? existing = _windows.FirstOrDefault(pair => pair.Value.Value == target).Key;
         string id = existing ?? "w_" + Guid.NewGuid().ToString("N")[..12];
         _windows[id] = new(target, _now().AddMinutes(10));
+        if (launchId != null)
+        {
+            Prune(_launchHints, 512);
+            _launchHints[id] = new(launchId, _now().AddMinutes(30));
+        }
         return id;
     }
 
-    public WindowTarget Window(string id) => _windows.TryGetValue(id, out var value) && value.Expires > _now()
-        ? value.Value : throw new InvalidOperationException("Unknown or expired windowId. Call seat_windows again.");
+    public WindowTarget Window(string id)
+    {
+        var now = _now();
+        if (!_windows.TryGetValue(id, out var entry) || entry.Expires <= now)
+            throw new InvalidOperationException("Unknown or expired windowId. Call seat_windows again.");
+        _windows[id] = entry with { Expires = now.AddMinutes(10) };
+        if (_launchHints.TryGetValue(id, out var hint)) _launchHints[id] = hint with { Expires = now.AddMinutes(30) };
+        return entry.Value;
+    }
+
+    internal string? LaunchForRecovery(string windowId) =>
+        _launchHints.TryGetValue(windowId, out var hint) && hint.Expires > _now() ? hint.Value : null;
 
     public string RememberObservation(WindowTarget target, JsonArray elements)
     {
@@ -48,7 +66,7 @@ internal sealed class DesktopReferences
     }
 
     public void InvalidateObservations() => _observations.Clear();
-    public void Clear() { _windows.Clear(); _observations.Clear(); }
+    public void Clear() { _windows.Clear(); _launchHints.Clear(); _observations.Clear(); }
 
     private void Prune<T>(Dictionary<string, Entry<T>> entries, int limit)
     {

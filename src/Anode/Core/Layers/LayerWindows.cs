@@ -23,7 +23,8 @@ internal sealed class LayerWindows : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<int, Identity> _processes = new();
     private readonly int _session = checked((int)ChildSession.CurrentSessionId());
-    private readonly System.Threading.Timer _timer;
+    private readonly System.Threading.Timer? _timer;
+    private readonly string? _launchDesktop;
     private readonly Dictionary<string, ExecutionJobObject> _jobs = new();
     private WindowTarget? _lastFocused;
     private long _lastDiscovery;
@@ -32,13 +33,15 @@ internal sealed class LayerWindows : IDisposable
     public string AgentId { get; }
     public Rectangle Bounds { get; }
 
-    public LayerWindows(string agentId, Rectangle tile)
+    public LayerWindows(string agentId, Rectangle tile, string? launchDesktop = null)
     {
         if (string.IsNullOrWhiteSpace(agentId)) throw new ArgumentException("A layer needs an agent ID.", nameof(agentId));
         if (tile.Width < 320 || tile.Height < 240) throw new ArgumentException("A layer is too small.", nameof(tile));
         AgentId = agentId;
         Bounds = tile;
-        _timer = new System.Threading.Timer(_ => Tick(), null, 200, 200);
+        _launchDesktop = launchDesktop;
+        // A privileged worker stays on one verified thread and drives containment itself.
+        if (launchDesktop is null) _timer = new System.Threading.Timer(_ => Tick(), null, 200, 200);
     }
 
     public int Launch(ProcessStartInfo info, string launchId)
@@ -66,7 +69,7 @@ internal sealed class LayerWindows : IDisposable
                     if (!ChildSession.ProcessInSession(id, (uint)_session))
                         throw new InvalidOperationException("Refusing a process outside the verified seat.");
                     _processes[id] = new Identity(id, process.StartTime.ToUniversalTime().Ticks, launchId);
-                });
+                }, desktop: _launchDesktop);
                 _jobs.Add(launchId, job);
                 return pid;
             }
@@ -178,6 +181,7 @@ internal sealed class LayerWindows : IDisposable
             try
             {
                 var item = WindowAccess.Describe(target); item["target"] = target.ToJson();
+                WindowAccess.AddListRelationship(item, target);
                 lock (_gate)
                     if (_processes.TryGetValue(target.Pid, out var process) && process.Started == target.Started)
                         item["launchId"] = process.LaunchId;
@@ -234,6 +238,46 @@ internal sealed class LayerWindows : IDisposable
         }
         catch (Exception ex) { Log.Warn($"layer {AgentId}: containment tick failed: {ex.Message}"); }
         finally { Monitor.Exit(_gate); }
+    }
+
+    // Display growth can cause Windows to rescale positions even at unchanged DPI.
+    // Capture only ordinary in-cell windows. Never activate a window or restore
+    // a stale HWND, a newly minimized app, a tooltip or an unrelated process.
+    internal sealed record Placement(LayerWindows Owner, WindowTarget Target, Rectangle Outer);
+    internal IEnumerable<Placement> SaveLayout()
+    {
+        var saved = new List<Placement>();
+        foreach (var target in Windows())
+        {
+            try
+            {
+                var h = WindowAccess.Verify(target);
+                if (!IsSelectable(target) || IsIconic(h) || IsZoomed(h) || !GetWindowRect(h, out var r) ||
+                    (GetWindowLongPtr(h, -20).ToInt64() & 0x08000000) != 0) continue;
+                var rect = Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
+                if (rect.Width > 0 && rect.Height > 0 && Rectangle.Inflate(Bounds,12,12).Contains(rect))
+                    saved.Add(new(this, target, rect));
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        return saved;
+    }
+
+    internal static void RestoreLayout(IEnumerable<Placement> saved)
+    {
+        foreach (var entry in saved)
+        {
+            try
+            {
+                var h = WindowAccess.Verify(entry.Target);
+                if (!IsWindowVisible(h) || IsIconic(h) || IsZoomed(h) || !GetWindowRect(h, out var r) ||
+                    !entry.Owner.Owns(entry.Target)) continue;
+                var a = entry.Outer;
+                if (Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom) != a)
+                    SetWindowPos(h, IntPtr.Zero, a.Left,a.Top,a.Width,a.Height,0x4014);
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
     }
 
     private void Contain(IntPtr window)
@@ -369,6 +413,36 @@ internal sealed class LayerWindows : IDisposable
         return root != IntPtr.Zero && (selected is null || MatchesWindow(selected, root)) && Owns(root);
     }
 
+    // One identity check on either side of a bounded preflight, repeated at
+    // each actual sample. Every hit must be the same top-level owned window.
+    internal bool TouchHits(WindowTarget target, IEnumerable<Point> points)
+    {
+        if (!Owns(target) || SequenceTargetProblem(target) != null) return false;
+        foreach (Point p in points)
+        {
+            if (!Bounds.Contains(p)) return false;
+            var hit = WindowFromPoint(p);
+            if (hit == IntPtr.Zero || GetAncestor(hit, 2).ToInt64() != target.Handle) return false;
+        }
+        return WindowAccess.Verify(target).ToInt64() == target.Handle;
+    }
+
+    // Another region may legitimately be foreground between turns. A different foreground
+    // window within THIS region is a target change, not permission to refocus the old window.
+    internal string? SequenceTargetProblem(WindowTarget target)
+    {
+        var h = WindowAccess.Verify(target);
+        if (!IsWindowEnabled(h) || IsIconic(h) || !IsWindowVisible(h))
+            return "Target is disabled, minimized or hidden; inspect its owned windows.";
+        var front = GetForegroundWindow();
+        if (front != IntPtr.Zero && front != h && Owns(front))
+            return "A different window in this region has focus. Inspect before continuing.";
+        var popup = GetLastActivePopup(h);
+        if (popup != h && popup != IntPtr.Zero && IsWindowVisible(popup) && IsWindowEnabled(popup))
+            return "An active popup covers the target. Inspect before continuing.";
+        return null;
+    }
+
     private static bool MatchesWindow(WindowTarget target, IntPtr handle)
     {
         if (handle.ToInt64() != target.Handle) return false;
@@ -401,7 +475,7 @@ internal sealed class LayerWindows : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _timer.Dispose();
+            _timer?.Dispose();
             foreach (var job in _jobs.Values) job.Dispose();
             _jobs.Clear();
         }
@@ -428,6 +502,7 @@ internal sealed class LayerWindows : IDisposable
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetLastActivePopup(IntPtr owner);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);

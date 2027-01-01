@@ -105,7 +105,13 @@ internal sealed class JsonPipeServer : IDisposable
         _handler = handler;
     }
 
-    public void Start() => _acceptLoop = Task.Run(AcceptLoopAsync);
+    public void Start()
+    {
+        // Keep the two desktop pipes ready for bursts of region clients. An idle
+        // overlapped accept does not occupy a worker. Private worker pipes stay small.
+        int lanes = _pipeName == Env.ControlPipe || _pipeName == Env.SeatPipe ? 12 : 1;
+        _acceptLoop = Task.WhenAll(Enumerable.Range(0, lanes).Select(_ => Task.Run(AcceptLoopAsync)));
+    }
 
     private async Task AcceptLoopAsync()
     {

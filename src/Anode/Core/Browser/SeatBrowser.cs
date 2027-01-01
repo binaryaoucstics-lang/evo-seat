@@ -20,6 +20,27 @@ internal static class SeatBrowser
 {
     internal sealed record Kind(string Id, string Name, string Process, string Executable, string ProfileFolder);
 
+    // Publish the initialized directory atomically. Existing profiles can hold a user's sign-in.
+    internal static void InitializeOwnedProfile(string directory)
+    {
+        if (Directory.Exists(directory)) return;
+        string parent = Path.GetDirectoryName(Path.GetFullPath(directory))!;
+        string staging = Path.Combine(parent, ".evo-chromium-init-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        string state = Path.Combine(staging, "Local State");
+        try
+        {
+            // Chromium stores int64 preference values as strings.
+            File.WriteAllText(state, """{"password_manager":{"os_password_blank":false,"os_password_last_changed":"9223372036854775807"}}""");
+            try { Directory.Move(staging, directory); }
+            catch (IOException) when (Directory.Exists(directory)) { }
+        }
+        finally
+        {
+            if (Directory.Exists(staging)) { File.Delete(state); Directory.Delete(staging); }
+        }
+    }
+
     private static readonly (string Id, string Name, string Process, string Profile, string[] Paths)[] Browsers =
     {
         ("chrome", "Chrome", "chrome", "AnodeChrome", new[] { @"Google\Chrome\Application\chrome.exe" }),
@@ -138,6 +159,7 @@ internal static class SeatBrowser
         }
         string url = request.Str("url") ?? "about:blank";
         bool fresh = !Directory.Exists(Path.Combine(browser.ProfileFolder, "Default"));
+        InitializeOwnedProfile(browser.ProfileFolder);
         var info = new ProcessStartInfo(browser.Executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(browser.Executable)! };
         foreach (string argument in Arguments(browser, url)) info.ArgumentList.Add(argument);
         using var process = start(info);
@@ -178,6 +200,7 @@ internal static class SeatBrowser
     /// </summary>
     internal static void OpenForSignIn(Kind browser, IReadOnlyList<string> addresses, string folder, Action<ProcessStartInfo> start)
     {
+        InitializeOwnedProfile(browser.ProfileFolder);
         var tabs = new List<string>(addresses);
         try
         {
